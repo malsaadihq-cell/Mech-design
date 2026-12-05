@@ -2,6 +2,7 @@
 
 import math
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -188,13 +189,287 @@ def show_solution(res, W, L, V, t, a, length_label):
 # UI
 # ---------------------------------------------------------------------------
 st.set_page_config(page_title="Wire Rope Selector", page_icon="🪢", layout="wide")
+
+# Colors
+BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
+GOOD, BAD = "#008a17", "#ec4647"
+INK, MUTED, LINE = "#1f2937", "#6b7280", "#d8dee8"
+SERIES = [BLUE, ORANGE]
+
+st.markdown(f"""
+<style>
+.block-container {{padding-top: 2rem; max-width: 1250px;}}
+h1, h2, h3, h4 {{color: {INK};}}
+.card {{background:#ffffff; border:1px solid {LINE}; border-radius:12px;
+        padding:14px 18px; box-shadow:0 1px 2px rgba(16,24,40,.04);}}
+.card .lbl {{color:{MUTED}; font-size:.85rem; margin-bottom:4px;}}
+.card .val {{color:{INK}; font-size:1.7rem; font-weight:700; line-height:1.2;}}
+.card .sub {{color:{MUTED}; font-size:.8rem; margin-top:2px;}}
+.verdict {{border-radius:12px; padding:12px 18px; font-weight:600; margin-top:12px;
+           border:1px solid; font-size:1.02rem;}}
+.verdict.ok {{background:#ecf7ee; border-color:#b9e2c0; color:{GOOD};}}
+.verdict.no {{background:#fdeeee; border-color:#f5c2c2; color:#b42324;}}
+div[data-testid="stTabs"] button p {{font-size:1rem; font-weight:600;}}
+</style>
+""", unsafe_allow_html=True)
+
+
+def card(col, label, value, sub=""):
+    col.markdown(f'<div class="card"><div class="lbl">{label}</div>'
+                 f'<div class="val">{value}</div><div class="sub">{sub}</div></div>',
+                 unsafe_allow_html=True)
+
+
+def style_chart(ch, height):
+    return (ch.properties(height=height, background="#ffffff")
+            .configure_view(stroke=None)
+            .configure_axis(gridColor="#eef1f5", domainColor=LINE, tickColor=LINE,
+                            labelColor=MUTED, titleColor=INK, labelFontSize=12,
+                            titleFontSize=13, titleFontWeight=600)
+            .configure_legend(labelColor=INK, titleColor=INK, orient="top",
+                              labelFontSize=12, titleFontSize=12))
+
+
+def chart_k_vs_D(results):
+    rows, marks = [], []
+    for r in results:
+        p = ROPES[r["rope"]]
+        d = r["d"]
+        for ratio in range(15, D_MAX_RATIO + 1):
+            D = ratio * d
+            rows.append({"Rope": r["rope"], "D (cm)": D, "D/d": ratio,
+                         "K": loads(r["rope"], W, L, a, d, D)["K"]})
+        marks.append({"Rope": r["rope"], "D (cm)": r["D_min"], "K": r["first"]["K"],
+                      "Point": "Table minimum D"})
+        if r["adjusted"]:
+            marks.append({"Rope": r["rope"], "D (cm)": r["D"], "K": r["final"]["K"],
+                          "Point": "Adjusted D"})
+    df, dm = pd.DataFrame(rows), pd.DataFrame(marks)
+    names = [r["rope"] for r in results]
+    color = alt.Color("Rope:N", scale=alt.Scale(domain=names, range=SERIES[:len(names)]),
+                      legend=alt.Legend(title="Rope"))
+    x = alt.X("D (cm):Q", title="Sheave diameter, D (cm)")
+    y = alt.Y("K:Q", title="Factor of safety, K", scale=alt.Scale(zero=False))
+    hover = alt.selection_point(fields=["D (cm)"], nearest=True, on="pointerover",
+                                empty=False, clear="pointerout")
+    lines = alt.Chart(df).mark_line(strokeWidth=2.5).encode(x=x, y=y, color=color)
+    hits = alt.Chart(df).mark_point(opacity=0, size=200).encode(
+        x=x, y=y, color=color,
+        tooltip=["Rope", alt.Tooltip("D (cm):Q", format=".0f"), "D/d",
+                 alt.Tooltip("K:Q", format=".2f")]).add_params(hover)
+    dots = alt.Chart(df).mark_circle(size=70).encode(x=x, y=y, color=color).transform_filter(hover)
+    pts = alt.Chart(dm).mark_point(size=180, filled=True, stroke="#ffffff", strokeWidth=2).encode(
+        x=x, y=y, color=color,
+        shape=alt.Shape("Point:N", scale=alt.Scale(domain=["Table minimum D", "Adjusted D"],
+                                                   range=["circle", "diamond"]),
+                        legend=alt.Legend(title="")),
+        tooltip=["Rope", "Point", alt.Tooltip("D (cm):Q", format=".0f"),
+                 alt.Tooltip("K:Q", format=".2f")])
+    rule = alt.Chart(pd.DataFrame({"K": [K_REQ]})).mark_rule(
+        color=INK, strokeDash=[6, 4], strokeWidth=1.5).encode(y="K:Q")
+    label = alt.Chart(pd.DataFrame({"K": [K_REQ], "t": [f"Required K = {K_REQ}"]})).mark_text(
+        align="left", dx=6, dy=-8, color=INK, fontSize=12, fontWeight=600).encode(
+        y="K:Q", x=alt.value(0), text="t:N")
+    return style_chart(alt.layer(lines, hits, dots, pts, rule, label), 340)
+
+
+def chart_loads(res):
+    cases = [("At table minimum D", res["first"])]
+    if res["adjusted"]:
+        cases.append(("At adjusted D", res["final"]))
+    rows = []
+    for case, r in cases:
+        for i, (name, key) in enumerate([("Axial Fa", "Fa"), ("Bending Fb", "Fb"),
+                                         ("Accel. Facc", "Facc")]):
+            rows.append({"Case": case, "Load": name, "kg": r[key], "order": i})
+    df = pd.DataFrame(rows)
+    order = ["Axial Fa", "Bending Fb", "Accel. Facc"]
+    bars = alt.Chart(df).mark_bar(height=34, stroke="#ffffff", strokeWidth=2,
+                                  cornerRadiusEnd=4).encode(
+        y=alt.Y("Case:N", title=None, sort=[c for c, _ in cases]),
+        x=alt.X("sum(kg):Q", title="Load on rope (kg)"),
+        color=alt.Color("Load:N", scale=alt.Scale(domain=order, range=[BLUE, ORANGE, AQUA]),
+                        legend=alt.Legend(title="", columns=3, symbolType="square")),
+        order=alt.Order("order:Q"),
+        tooltip=["Case", "Load", alt.Tooltip("kg:Q", format=",.0f")])
+    allow = res["first"]["Fu"] / K_REQ
+    rule = alt.Chart(pd.DataFrame({"x": [allow]})).mark_rule(
+        color=INK, strokeDash=[6, 4], strokeWidth=1.5).encode(x="x:Q")
+    label = alt.Chart(pd.DataFrame({"x": [allow], "t": [f"Allowed Feq = Fu/{K_REQ} = {allow:,.0f} kg"]})).mark_text(
+        align="right", dx=-6, dy=-6, color=INK, fontSize=12, fontWeight=600, baseline="bottom").encode(
+        x="x:Q", y=alt.value(0), text="t:N")
+    return style_chart(alt.layer(bars, rule, label), 80 + 60 * len(cases))
+
+
+
+def diagram_svg(app, res, W, L, a, floors=None):
+    """Hoist schematic (left) and free body diagram (right) drawn from the real values."""
+    fin = res["final"]
+    d_mm = res["d"] * 10
+    Wr, Facc, Fb = fin["Wr"], fin["Facc"], fin["Fb"]
+    T = W + Wr + Facc
+    kg = lambda v: f"{v:,.0f} kg"
+
+    def arrow(x1, y1, x2, y2, color, dash=False, w=3):
+        da = ' stroke-dasharray="7 5"' if dash else ""
+        mid = {BLUE: "aB", ORANGE: "aO", AQUA: "aA", INK: "aI"}[color]
+        return (f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{color}" '
+                f'stroke-width="{w}"{da} marker-end="url(#{mid})"/>')
+
+    def text(x, y, s, size=13, color=INK, anchor="start", weight=400):
+        return (f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" '
+                f'text-anchor="{anchor}" font-weight="{weight}">{s}</text>')
+
+    o = []
+    # ---------------- Left panel: the hoist ----------------
+    o.append(text(20, 28, "Hoist system", 15, INK, weight=700))
+    sx, sy, sr = 220, 82, 30              # sheave
+    top, bottom = 140, 540                # shaft
+    cx0, cx1 = 212, 288                   # cage
+    cage_h = 52
+    cage_top = bottom - 6 - cage_h
+    # head frame
+    o.append(f'<line x1="{sx-60}" y1="{sy-sr-14}" x2="{sx+60}" y2="{sy-sr-14}" stroke="{INK}" stroke-width="4"/>')
+    o.append(f'<line x1="{sx}" y1="{sy-sr-14}" x2="{sx}" y2="{sy}" stroke="{INK}" stroke-width="2"/>')
+    # drum
+    o.append(f'<circle cx="95" cy="150" r="24" fill="#ffffff" stroke="{INK}" stroke-width="2.5"/>')
+    o.append(f'<circle cx="95" cy="150" r="4" fill="{INK}"/>')
+    o.append(text(95, 192, "Drum", 12, MUTED, "middle"))
+    o.append(f'<line x1="{sx-sr}" y1="{sy}" x2="95" y2="126" stroke="#4b5563" stroke-width="3"/>')
+    # sheave
+    o.append(f'<circle cx="{sx}" cy="{sy}" r="{sr}" fill="#ffffff" stroke="{ORANGE}" stroke-width="3.5"/>')
+    o.append(f'<circle cx="{sx}" cy="{sy}" r="4" fill="{INK}"/>')
+    o.append(text(sx + sr + 12, sy - 6, "Sheave", 12, MUTED))
+    o.append(text(sx + sr + 12, sy + 12, f"D = {res['D']:.0f} cm", 14, ORANGE, weight=700))
+
+    # shaft / building
+    if app == "Elevator" and floors:
+        n = int(floors)
+        labels = list(range(n + 1)) if n <= 12 else [0, 1, 2, 3, None, n - 2, n - 1, n]
+        k = len(labels) - 1
+        for i, lab in enumerate(labels):
+            y = bottom - i * (bottom - top) / k
+            if lab is None:
+                o.append(text(160, y + 5, "⋮", 18, MUTED, "middle"))
+                continue
+            o.append(f'<line x1="150" y1="{y:.1f}" x2="304" y2="{y:.1f}" stroke="#c7cfdb" stroke-width="1.5"/>')
+            name = "G" if lab == 0 else str(lab)
+            o.append(text(142, y + 4, name, 11, MUTED, "end"))
+        o.append(text(150, bottom + 22, f"{n} floors × {L / n:g} m", 12, MUTED))
+        o.append(f'<rect x="196" y="{top}" width="108" height="{bottom-top}" fill="none" stroke="{INK}" stroke-width="1.5"/>')
+    else:
+        o.append(f'<line x1="140" y1="{top}" x2="196" y2="{top}" stroke="{INK}" stroke-width="2"/>')
+        o.append(f'<line x1="304" y1="{top}" x2="360" y2="{top}" stroke="{INK}" stroke-width="2"/>')
+        for x in range(142, 196, 9):
+            o.append(f'<line x1="{x}" y1="{top}" x2="{x-7}" y2="{top+8}" stroke="{MUTED}" stroke-width="1"/>')
+        for x in range(306, 360, 9):
+            o.append(f'<line x1="{x}" y1="{top}" x2="{x-7}" y2="{top+8}" stroke="{MUTED}" stroke-width="1"/>')
+        o.append(text(150, top - 8, "Ground", 11, MUTED))
+        o.append(f'<line x1="196" y1="{top}" x2="196" y2="{bottom}" stroke="{INK}" stroke-width="1.5"/>')
+        o.append(f'<line x1="304" y1="{top}" x2="304" y2="{bottom}" stroke="{INK}" stroke-width="1.5"/>')
+        o.append(f'<line x1="196" y1="{bottom}" x2="304" y2="{bottom}" stroke="{INK}" stroke-width="1.5"/>')
+
+    # rope
+    o.append(f'<line x1="{sx+sr}" y1="{sy}" x2="{sx+sr}" y2="{cage_top}" stroke="#4b5563" stroke-width="3"/>')
+    # cage
+    o.append(f'<rect x="{cx0}" y="{cage_top}" width="{cx1-cx0}" height="{cage_h}" rx="5" fill="#e8f1fc" stroke="{BLUE}" stroke-width="2.5"/>')
+    o.append(text((cx0 + cx1) / 2, cage_top + 22, "Load", 12, BLUE, "middle", 600))
+    o.append(text((cx0 + cx1) / 2, cage_top + 40, kg(W), 12, INK, "middle", 700))
+    # acceleration
+    o.append(arrow(296, cage_top + cage_h, 296, cage_top - 4, AQUA))
+    o.append(text(314, cage_top + 30, f"a = {a:.2f} m/s²", 12, INK))
+    # rope label
+    ry = top + 40
+    o.append(text(314, ry, f"Rope {res['rope']}", 12, MUTED))
+    o.append(text(314, ry + 16, f"d = {d_mm:.0f} mm", 13, INK, weight=700))
+    o.append(text(314, ry + 32, f"Wr = {kg(Wr)}", 12, INK))
+    # length dimension
+    dx = 410
+    o.append(f'<line x1="{dx}" y1="{top}" x2="{dx}" y2="{cage_top}" stroke="{INK}" stroke-width="1.3" '
+             f'marker-start="url(#tI)" marker-end="url(#tI2)"/>')
+    o.append(f'<line x1="{dx-8}" y1="{top}" x2="{dx+8}" y2="{top}" stroke="{INK}" stroke-width="1.3"/>')
+    o.append(f'<line x1="{dx-8}" y1="{cage_top}" x2="{dx+8}" y2="{cage_top}" stroke="{INK}" stroke-width="1.3"/>')
+    my = (top + cage_top) / 2
+    o.append(f'<rect x="{dx-42}" y="{my-12}" width="84" height="22" fill="#ffffff"/>')
+    o.append(text(dx, my + 4, f"L = {L:g} m", 13, INK, "middle", 700))
+
+    # ---------------- Right panel: free body diagram ----------------
+    X0 = 470
+    o.append(f'<line x1="{X0-15}" y1="20" x2="{X0-15}" y2="580" stroke="{LINE}" stroke-width="1.5"/>')
+    o.append(text(X0 + 5, 28, "Free body diagram (rope + load)", 15, INK, weight=700))
+    vals = [W, Wr, Facc, Fb, T]
+    scale = 150 / max(vals)
+    ln = lambda v: max(22, v * scale)
+
+    bx, bw = 600, 90                     # body: load
+    b_top, b_h = 330, 56
+    cut_y = 175
+    # rope segment + cut mark
+    o.append(f'<line x1="{bx+bw/2}" y1="{cut_y}" x2="{bx+bw/2}" y2="{b_top}" stroke="#4b5563" stroke-width="3"/>')
+    o.append(f'<path d="M{bx+bw/2-14},{cut_y} l7,-5 l7,10 l7,-10 l7,5" fill="none" stroke="{INK}" stroke-width="1.5"/>')
+    o.append(f'<rect x="{bx}" y="{b_top}" width="{bw}" height="{b_h}" rx="5" fill="#e8f1fc" stroke="{BLUE}" stroke-width="2.5"/>')
+    o.append(text(bx + bw / 2, b_top + 33, "Load", 12, BLUE, "middle", 600))
+    # T up
+    tx = bx + bw / 2
+    o.append(arrow(tx, cut_y - 6, tx, cut_y - 6 - ln(T) * 0.55, INK))
+    o.append(text(tx + 12, cut_y - 40, "T = W + Wr + Facc", 12, INK))
+    o.append(text(tx + 12, cut_y - 24, kg(T), 13, INK, weight=700))
+    # Wr at rope middle
+    wy = (cut_y + b_top) / 2 - 10
+    o.append(f'<circle cx="{tx}" cy="{wy}" r="4" fill="{BLUE}"/>')
+    o.append(arrow(tx, wy, tx - 0.01, wy + ln(Wr) * 0.5, BLUE))
+    o.append(text(tx - 12, wy + 10, "Wr (rope weight)", 12, INK, "end"))
+    o.append(text(tx - 12, wy + 26, kg(Wr), 13, BLUE, "end", 700))
+    # W down
+    o.append(arrow(bx + 28, b_top + b_h, bx + 28, b_top + b_h + ln(W), BLUE))
+    # Facc down (inertia)
+    o.append(arrow(bx + bw - 22, b_top + b_h, bx + bw - 22, b_top + b_h + ln(Facc), AQUA, dash=True))
+    o.append(text(bx + 16, b_top + b_h + ln(W) + 20, "W", 13, BLUE, "end", 700))
+    o.append(text(bx + 16, b_top + b_h + ln(W) + 36, kg(W), 12, INK, "end"))
+    o.append(text(bx + bw - 10, b_top + b_h + ln(Facc) + 20, "Facc = (W+Wr)·a/g", 12, INK))
+    o.append(text(bx + bw - 10, b_top + b_h + ln(Facc) + 36, kg(Facc), 13, AQUA, weight=700))
+
+    # Bending at sheave
+    fx, fy = 820, 130
+    o.append(f'<circle cx="{fx}" cy="{fy}" r="24" fill="#ffffff" stroke="{ORANGE}" stroke-width="3"/>')
+    o.append(f'<path d="M{fx+24},{fy} l0,40" stroke="#4b5563" stroke-width="3"/>')
+    o.append(arrow(fx + 24, fy + 46, fx + 24, fy + 46 + ln(Fb) * 0.6, ORANGE))
+    o.append(text(fx, fy - 34, "At the sheave", 12, MUTED, "middle"))
+    o.append(text(fx + 34, fy + 80, "Fb", 13, ORANGE, weight=700))
+    o.append(text(fx - 4, fy + 46 + ln(Fb) * 0.6 + 20, "Fb = (Er·dw/D)·Ar", 12, INK, "middle"))
+    o.append(text(fx - 4, fy + 46 + ln(Fb) * 0.6 + 36, kg(Fb), 13, ORANGE, "middle", 700))
+
+    # Summary
+    sy2 = 548
+    o.append(f'<rect x="{X0}" y="{sy2-24}" width="420" height="52" rx="8" fill="#f4f6f9" stroke="{LINE}"/>')
+    o.append(text(X0 + 12, sy2 - 4, f"Feq = Fa + Fb + Facc = {fin['Fa']:,.0f} + {Fb:,.0f} + {Facc:,.0f} = {kg(fin['Feq'])}", 12.5, INK, weight=600))
+    o.append(text(X0 + 12, sy2 + 15, f"K = Fu / Feq = {fin['Fu']:,.0f} / {fin['Feq']:,.0f} = {fin['K']:.2f}", 12.5, INK, weight=600))
+
+    defs = "".join(
+        f'<marker id="{i}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+        f'<path d="M0,0 L10,5 L0,10 z" fill="{c}"/></marker>'
+        for i, c in [("aB", BLUE), ("aO", ORANGE), ("aA", AQUA), ("aI", INK)])
+    defs += (f'<marker id="tI" viewBox="0 0 10 10" refX="2" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">'
+             f'<path d="M0,0 L10,5 L0,10 z" fill="{INK}"/></marker>'
+             f'<marker id="tI2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">'
+             f'<path d="M0,0 L10,5 L0,10 z" fill="{INK}"/></marker>')
+    return (f'<svg viewBox="0 0 900 590" xmlns="http://www.w3.org/2000/svg" '
+            f'style="width:100%;height:auto;font-family:system-ui,-apple-system,Segoe UI,sans-serif;'
+            f'background:#ffffff;border:1px solid {LINE};border-radius:12px">'
+            f'<defs>{defs}</defs>{"".join(o)}</svg>')
+
+
+# ---------------------------------------------------------------------------
+# Page
+# ---------------------------------------------------------------------------
 st.title("Wire Rope Selector")
 st.caption("Vertical hoist · Chapter 2: Wire Rope")
 
 with st.sidebar:
     st.header("Inputs")
     app = st.selectbox("Application", list(APPLICATIONS.keys()))
-    W = st.number_input("Load to be lifted, W (kg)", min_value=1.0, value=5500.0, step=100.0)
+    W = st.number_input("Load to be lifted, W (kg)", min_value=1.0, value=5500.0, step=100.0, format="%.0f")
+    floors = None
     if app == "Elevator":
         floors = st.number_input("Number of floors", min_value=1, value=10, step=1)
         floor_h = st.number_input("Floor height (m)", min_value=2.0, value=3.0, step=0.1)
@@ -202,55 +477,80 @@ with st.sidebar:
         length_label = "L"
         st.caption(f"Rope length L = {floors} × {floor_h:g} = {L:g} m")
     else:
-        L = st.number_input("Depth / lift height, L (m)", min_value=1.0, value=300.0, step=10.0)
+        L = st.number_input("Depth / lift height, L (m)", min_value=1.0, value=300.0, step=10.0, format="%.0f")
         length_label = "L_r"
-    V = st.number_input("Rope speed, V (m/min)", min_value=1.0, value=500.0, step=10.0)
-    t = st.number_input("Time to reach speed, t (s)", min_value=0.1, value=10.0, step=1.0)
+    V = st.number_input("Rope speed, V (m/min)", min_value=1.0, value=500.0, step=10.0, format="%.0f")
+    t = st.number_input("Time to reach speed, t (s)", min_value=0.1, value=10.0, step=1.0, format="%.1f")
+    st.divider()
+    st.caption(f"Fixed: n = {N_FACTOR}, k = {K_REQ}, g = {G} m/s², D ≤ {D_MAX_RATIO}d")
 
 a = round(V / 60 / t, 2)
 results = [r for r in (design(rope, W, L, a) for rope in APPLICATIONS[app]) if r]
 if not results:
-    st.error(f"Design is not safe: no {' / '.join(APPLICATIONS[app])} rope reaches "
-             f"K = {K_REQ} over L = {L:g} m within D ≤ {D_MAX_RATIO}d.")
+    st.markdown(f'<div class="verdict no">✖ Design is not safe: no {" / ".join(APPLICATIONS[app])} '
+                f'rope reaches K = {K_REQ} over L = {L:g} m within D ≤ {D_MAX_RATIO}d.</div>',
+                unsafe_allow_html=True)
     st.stop()
 best = min(results, key=lambda r: (r["d"], r["D"]))
+ok = best["final"]["K"] >= K_REQ
 
-# Decision
-st.subheader("Decision")
+# 1. Decision
+st.subheader("1. Decision")
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Selected rope", best["rope"])
-c2.metric("Rope diameter, d", f"{best['d'] * 10:.0f} mm")
-c3.metric("Sheave diameter, D", f"{best['D']:.0f} cm")
-c4.metric("Factor of safety, K", f"{best['final']['K']:.2f}", f"required ≥ {K_REQ}", delta_color="off")
-if best["final"]["K"] >= K_REQ:
-    st.success(f"Design is safe: {best['rope']} wire rope, d = {best['d'] * 10:.0f} mm, sheave D = {best['D']:.0f} cm.")
+card(c1, "Selected rope", best["rope"], ROPES[best["rope"]]["nature"])
+card(c2, "Rope diameter, d", f"{best['d'] * 10:.0f} mm", f"Wd = {best['Wd']:,.0f} kg")
+card(c3, "Sheave diameter, D", f"{best['D']:.0f} cm",
+     f"enlarged from {best['D_min']:.0f} cm" if best["adjusted"] else "table minimum")
+card(c4, "Factor of safety, K", f"{best['final']['K']:.2f}", f"required ≥ {K_REQ}")
+if ok:
+    st.markdown(f'<div class="verdict ok">✔ Design is safe: {best["rope"]} wire rope, '
+                f'd = {best["d"] * 10:.0f} mm, sheave D = {best["D"]:.0f} cm.</div>',
+                unsafe_allow_html=True)
 else:
-    st.error("Design is not safe.")
+    st.markdown('<div class="verdict no">✖ Design is not safe.</div>', unsafe_allow_html=True)
 
-# Comparison
-st.subheader("Rope type selection")
-rows = []
-for r in results:
-    rows.append({
-        "Rope": r["rope"],
-        "Nature": ROPES[r["rope"]]["nature"],
-        "d (mm)": round(r["d"] * 10),
-        "D min (cm)": round(r["D_min"], 1),
-        "K at D min": round(r["first"]["K"], 2),
-        "D used (cm)": round(r["D"], 1),
-        "Final K": round(r["final"]["K"], 2),
-        "Selected": "✅" if r is best else "",
-    })
-st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+# 2. Diagram
+st.subheader("2. System and free body diagram")
+st.markdown(diagram_svg(app, best, W, L, a, floors if app == "Elevator" else None), unsafe_allow_html=True)
 
-# Solution
-st.subheader("Solution steps")
-names = [r["rope"] for r in results]
-shown = st.selectbox("Show solution for", names, index=names.index(best["rope"]))
-show_solution(next(r for r in results if r["rope"] == shown), W, L, V, t, a, length_label)
+# 3. Effect
+st.subheader("3. Effect of the sheave diameter")
+g1, g2 = st.columns([3, 2])
+with g1:
+    st.markdown("**Factor of safety vs sheave diameter**")
+    st.altair_chart(chart_k_vs_D(results), width="stretch")
+with g2:
+    st.markdown(f"**Loads on the rope ({best['rope']})**")
+    st.altair_chart(chart_loads(best), width="stretch")
+    if best["adjusted"]:
+        drop = best["first"]["Fb"] - best["final"]["Fb"]
+        st.caption(f"Enlarging D from {best['D_min']:.0f} to {best['D']:.0f} cm cuts the bending load "
+                   f"by {drop:,.0f} kg, which raises K from {best['first']['K']:.2f} "
+                   f"to {best['final']['K']:.2f}.")
 
-# Grooves
-st.subheader("Sheave groove dimensions (mm)")
-source, dims = groove_dims(best["d"] * 10)
-st.caption(source)
-st.dataframe(pd.DataFrame([dims]), hide_index=True, width="stretch")
+# 4. Details
+st.subheader("4. Details")
+tab1, tab2, tab3 = st.tabs(["Solution steps", "Rope type selection", "Sheave grooves"])
+with tab1:
+    names = [r["rope"] for r in results]
+    shown = st.selectbox("Show solution for", names, index=names.index(best["rope"]))
+    show_solution(next(r for r in results if r["rope"] == shown), W, L, V, t, a, length_label)
+with tab2:
+    rows = []
+    for r in results:
+        rows.append({
+            "Rope": r["rope"],
+            "Nature": ROPES[r["rope"]]["nature"],
+            "d (mm)": round(r["d"] * 10),
+            "D min (cm)": round(r["D_min"], 1),
+            "K at D min": round(r["first"]["K"], 2),
+            "D used (cm)": round(r["D"], 1),
+            "Final K": round(r["final"]["K"], 2),
+            "Selected": "✅" if r is best else "",
+        })
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    st.caption("Selection rule: the rope type with the smallest diameter that reaches the required K.")
+with tab3:
+    source, dims = groove_dims(best["d"] * 10)
+    st.caption(f"{source} · d = {best['d'] * 10:.0f} mm")
+    st.dataframe(pd.DataFrame([dims]), hide_index=True, width="stretch")
